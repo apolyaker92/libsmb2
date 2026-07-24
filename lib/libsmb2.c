@@ -1344,6 +1344,31 @@ struct read_data {
         struct smb2_read_cb_data read_cb_data;
 };
 
+/*
+ * Releases the variable-length buffer hanging off a READ reply.
+ *
+ * smb2_process_read_variable() malloc()s rep->data and memcpy()s the payload
+ * into it, but that payload has *already* been delivered straight into the
+ * caller's own buffer - smb2_cmd_read_async() registers req->buf as the
+ * receive iovector - so this copy is redundant. Worse, smb2_free_pdu() frees
+ * pdu->payload (the reply struct) without touching this inner allocation, so
+ * every single read orphaned a buffer the size of the read. Over a library
+ * scan that is hundreds of megabytes.
+ *
+ * Called after the caller's completion callback has run, so a consumer that
+ * does read rep->data still sees valid memory for the lifetime of its
+ * callback.
+ */
+static void
+free_read_reply_data(struct smb2_read_reply *rep)
+{
+        if (rep == NULL) {
+                return;
+        }
+        free(rep->data);
+        rep->data = NULL;
+}
+
 static void
 read_cb(struct smb2_context *smb2, int status,
       void *command_data, void *private_data)
@@ -1355,6 +1380,7 @@ read_cb(struct smb2_context *smb2, int status,
                 smb2_set_nterror(smb2, status, "Read/Write failed with (0x%08x) %s",
                                status, nterror_to_str(status));
                 rd->cb(smb2, -nterror_to_errno(status), &rd->read_cb_data, rd->cb_data);
+                free_read_reply_data(rep);
                 free(rd);
                 return;
         }
@@ -1364,6 +1390,7 @@ read_cb(struct smb2_context *smb2, int status,
         }
 
         rd->cb(smb2, rep->data_length, &rd->read_cb_data, rd->cb_data);
+        free_read_reply_data(rep);
         free(rd);
 }
 
